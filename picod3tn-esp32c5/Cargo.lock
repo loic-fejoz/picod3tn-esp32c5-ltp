@@ -1714,6 +1714,7 @@ name = "picod3tn-esp32c5"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "critical-section",
  "embassy-executor",
  "embassy-futures",
  "embassy-sync 0.8.0",

@@ -6,14 +6,16 @@
 
 extern crate alloc;
 
+mod bpa;
 mod ltp;
 mod radio;
 mod rng;
+mod spool;
 
 use core::hint::black_box;
 
 use embassy_executor::Spawner;
-use embassy_futures::join::join3;
+use embassy_futures::join::{join, join4};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
 use embassy_time::{Duration, Timer};
@@ -21,11 +23,14 @@ use esp_hal::clock::CpuClock;
 use esp_hal::peripherals::TIMG0;
 use esp_hal::timer::timg::{MwdtStage, TimerGroup, Wdt};
 use esp_println::println;
-use libpicod3tn::exports::bpv7::eid::Eid;
-use libpicod3tn::time::DtnTime;
 
+use crate::bpa::{
+    DESKTOP_ENGINE_ADDR, DESKTOP_ENGINE_ID, DESKTOP_NODE_NUMBER, ECHO_SERVICE_NAME,
+    ECHO_SERVICE_NUMBER, LOCAL_DTN_NODE_NAME, LOCAL_NODE_NUMBER, LTP_CLA_ID, dtn_eid, ipn_eid,
+};
 use crate::ltp::{InboundBlock, LOCAL_ENGINE_ID, OutboundBlock};
 use crate::radio::{BAND_LABEL, DEFAULT_CHANNEL, MAX_TX_POWER_QDBM, PHY_RATE_LABEL};
+use crate::spool::EmbassySpool;
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
@@ -71,24 +76,35 @@ async fn main(_spawner: Spawner) {
 
     esp_rtos::start(timg0.timer0, peripherals.FROM_CPU_INTR0);
 
-    // Phase 0 compilation & link proof: exercise libpicod3tn, hardy-bpv7, and both RNGs.
-    let _ = black_box(DtnTime::MIN);
-    let _ = black_box(Eid::LocalNode);
-
     let mut entropy = [0u8; 16];
     getrandom::getrandom(&mut entropy).expect("getrandom v0.2 failed");
     getrandom04::fill(&mut entropy).expect("getrandom v0.4 failed");
     let _ = black_box(entropy);
 
     let mut radio = radio::init_esp_now(peripherals.WIFI);
+    let local_nodes = [
+        ipn_eid(LOCAL_NODE_NUMBER, 0),
+        dtn_eid(LOCAL_DTN_NODE_NAME, ""),
+    ];
+    let echo_eids = [
+        ipn_eid(LOCAL_NODE_NUMBER, ECHO_SERVICE_NUMBER),
+        dtn_eid(LOCAL_DTN_NODE_NAME, ECHO_SERVICE_NAME),
+    ];
+    let desktop_eid = ipn_eid(DESKTOP_NODE_NUMBER, 0);
+    let spool = EmbassySpool::new(8, 32 * 1024);
+
     println!(
-        "picod3tn-esp32c5 Phase 2 up: band={} ch={} rate={} pwr={}.{:02}dBm engine_id={}",
+        "picod3tn-esp32c5 Phase 3 up: band={} ch={} rate={} pwr={}.{:02}dBm engine_id={} nodes=[{}, {}] echo=[{}, {}]",
         BAND_LABEL,
         DEFAULT_CHANNEL,
         PHY_RATE_LABEL,
         MAX_TX_POWER_QDBM / 4,
         (MAX_TX_POWER_QDBM % 4) * 25,
         LOCAL_ENGINE_ID,
+        local_nodes[0],
+        local_nodes[1],
+        echo_eids[0],
+        echo_eids[1],
     );
 
     let ltp_fut = ltp::run_driver(
@@ -99,24 +115,6 @@ async fn main(_spawner: Spawner) {
         &OUTBOUND_BLOCKS,
     );
 
-    let echo_fut = async {
-        loop {
-            let block = INBOUND_BLOCKS.receive().await;
-            println!(
-                "LTP echo: received {} bytes from engine {}",
-                block.data.len(),
-                block.source.0
-            );
-            OUTBOUND_BLOCKS
-                .send(OutboundBlock {
-                    destination: block.source,
-                    client_service: block.client_service,
-                    data: block.data,
-                })
-                .await;
-        }
-    };
-
     let wdt_fut = async {
         loop {
             wdt0.feed();
@@ -124,5 +122,19 @@ async fn main(_spawner: Spawner) {
         }
     };
 
-    join3(ltp_fut, echo_fut, wdt_fut).await;
+    let cla_and_wdt = join4(
+        ltp_fut,
+        bpa::ltp_cla_rx(&spool, &INBOUND_BLOCKS),
+        bpa::ltp_cla_tx(&spool, &OUTBOUND_BLOCKS, DESKTOP_ENGINE_ID),
+        wdt_fut,
+    );
+
+    let bpa_tasks = join4(
+        bpa::dispatcher(&spool, &local_nodes, &echo_eids),
+        bpa::static_router(&spool, desktop_eid),
+        bpa::static_forwarder(&spool, LTP_CLA_ID, DESKTOP_ENGINE_ADDR),
+        bpa::echo_endpoint(&spool, &echo_eids),
+    );
+
+    join(cla_and_wdt, bpa_tasks).await;
 }

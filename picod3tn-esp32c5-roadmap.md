@@ -46,15 +46,15 @@ Use the ESP32C5 identified by `/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_d
 
 ## Phase 3 — `no_std` Spool & Minimal Edge BPA
 
-- [ ] Implement a bounded `no_std` `Spool` (satisfying `libpicod3tn/src/spool.rs`) using `critical_section::Mutex` + `embassy_sync` wakers/channels instead of `tokio::sync::Notify`, with strict max bundle count / byte limits.
+- [x] Implement a bounded `no_std` `Spool` (satisfying `libpicod3tn/src/spool.rs`) using `critical_section::Mutex` + `embassy_sync` wakers/channels instead of `tokio::sync::Notify`, with strict max bundle count / byte limits.
   - [ ] *(Optional)* Contribute this generic `no_std` `MemSpool` back to `libpicod3tn` so `picod3tn-rp235x` can share it.
-- [ ] Implement minimal `no_std` BPA tasks modeled on `picod3tn/src/tasks.rs`:
-  - [ ] **Dispatcher:** local node EID → local delivery; all other destinations → forward
-  - [ ] **Static Router / Forwarder:** single default next-hop to the desktop BPA's LTP engine ID (no dynamic FIB or AAPv2 socket server needed on-device)
-- [ ] Implement BPv7 clock strategy (`libpicod3tn/src/time.rs`):
-  - [ ] Start with DTN time `0` (unknown clock + monotonic sequence numbers per RFC 9171 §4.2.7)
+- [x] Implement minimal `no_std` BPA tasks modeled on `picod3tn/src/tasks.rs`:
+  - [x] **Dispatcher:** local node EID → local delivery; all other destinations → forward
+  - [x] **Static Router / Forwarder:** single default next-hop to the desktop BPA's LTP engine ID (no dynamic FIB or AAPv2 socket server needed on-device)
+- [x] Implement BPv7 clock strategy (`libpicod3tn/src/time.rs`):
+  - [x] Start with DTN time `0` (unknown clock + monotonic sequence numbers per RFC 9171 §4.2.7)
   - [ ] *(Optional)* Add clock sync from the desktop later
-- [ ] **Exit criterion:** End-to-end BPv7 echo (`ipn:<esp-node>.7`) from desktop BPA → `dtnpm-cla-ltp-kiss` → `esp-pdu-firmware` → ESP-NOW → `picod3tn-esp32c5` and back.
+- [x] **Exit criterion:** End-to-end BPv7 echo (`ipn:<esp-node>.7`) from desktop BPA → `dtnpm-cla-ltp-kiss` → `esp-pdu-firmware` → ESP-NOW → `picod3tn-esp32c5` and back.
 
 ## Phase 4 — Embedded App Endpoints (I²C Sensor, LED, Switch)
 
