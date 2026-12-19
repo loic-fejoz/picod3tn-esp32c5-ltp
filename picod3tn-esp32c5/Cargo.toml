@@ -7,6 +7,11 @@ edition = "2024"
 description = "no_std DTN Bundle Protocol Agent (BPA) node on ESP32-C5 using libpicod3tn, hardy-ltp, and ESP-NOW"
 license = "Apache-2.0 OR MIT"
 
+[features]
+default = ["band-5g"]
+band-2g = []
+band-5g = []
+
 [dependencies]
 libpicod3tn = { path = "../../picod3tn/libpicod3tn", default-features = false }
 hardy-ltp = { path = "../../dtn-postmaster/dtnpm-cla-ltp-kiss/ltp", default-features = false }
@@ -16,6 +21,7 @@ esp-bootloader-esp-idf = { version = "~0.6.0", features = ["esp32c5"] }
 esp-rtos = { version = "~0.4.0", features = ["esp32c5", "embassy", "esp-radio", "esp-alloc"] }
 esp-radio = { version = "=1.0.0-beta.1", features = ["esp32c5", "wifi", "esp-now", "unstable", "esp-alloc"] }
 esp-alloc = { version = "~0.11.0", features = ["esp32c5"] }
+esp-println = { version = "~0.17.0", default-features = false, features = ["esp32c5", "jtag-serial", "colors", "critical-section"] }
 
 embassy-executor = "0.10.0"
 embassy-futures = "0.1.2"

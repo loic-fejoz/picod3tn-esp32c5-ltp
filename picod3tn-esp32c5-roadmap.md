@@ -29,9 +29,9 @@ Use the ESP32C5 identified by `/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_d
 
 ## Phase 1 — ESP32-C5 + ESP-NOW Radio Bring-Up
 
-- [ ] Port Wi-Fi / ESP-NOW initialization (2.4 GHz or 5 GHz band, channel, PHY rate, broadcast/unicast peer setup) and heap allocation (`128 * 1024`) from `../sdr-pdu/esp-pdu-firmware/src/main.rs`.
-- [ ] Drop the USB-serial KISS TNC bridge and keep USB Serial/JTAG for debug logging (`esp-println` or `defmt`).
-- [ ] **Exit criterion:** ESP32-C5 exchanges raw test ESP-NOW frames with the desktop `esp-pdu-firmware` TNC.
+- [x] Port Wi-Fi / ESP-NOW initialization (2.4 GHz or 5 GHz band, channel, PHY rate, broadcast/unicast peer setup) and heap allocation (`128 * 1024`) from `../sdr-pdu/esp-pdu-firmware/src/main.rs`.
+- [x] Drop the USB-serial KISS TNC bridge and keep USB Serial/JTAG for debug logging (`esp-println` or `defmt`).
+- [x] **Exit criterion:** ESP32-C5 exchanges raw test ESP-NOW frames with the desktop `esp-pdu-firmware` TNC.
 
 ## Phase 2 — `no_std` LTP-over-ESP-NOW CLA Driver
 
