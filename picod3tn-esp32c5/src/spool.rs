@@ -129,7 +129,7 @@ pub struct EmbassySpool {
     inner: Mutex<RefCell<SpoolInner>>,
     seq: Mutex<Cell<u64>>,
     wake_gen: AtomicU32,
-    waker: Watch<CriticalSectionRawMutex, u32, 12>,
+    waker: Watch<CriticalSectionRawMutex, u32, 16>,
 }
 
 impl EmbassySpool {

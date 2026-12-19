@@ -7,6 +7,7 @@
 extern crate alloc;
 
 mod bpa;
+mod led;
 mod ltp;
 mod radio;
 mod rng;
@@ -15,11 +16,12 @@ mod spool;
 use core::hint::black_box;
 
 use embassy_executor::Spawner;
-use embassy_futures::join::{join, join4};
+use embassy_futures::join::{join3, join4};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
 use embassy_time::{Duration, Timer};
 use esp_hal::clock::CpuClock;
+use esp_hal::gpio::{Output, OutputConfig};
 use esp_hal::peripherals::TIMG0;
 use esp_hal::timer::timg::{MwdtStage, TimerGroup, Wdt};
 use esp_println::println;
@@ -27,6 +29,10 @@ use esp_println::println;
 use crate::bpa::{
     DESKTOP_ENGINE_ADDR, DESKTOP_ENGINE_ID, DESKTOP_NODE_NUMBER, ECHO_SERVICE_NAME,
     ECHO_SERVICE_NUMBER, LOCAL_DTN_NODE_NAME, LOCAL_NODE_NUMBER, LTP_CLA_ID, dtn_eid, ipn_eid,
+};
+use crate::led::{
+    D1_LED_SERVICE_NAME, D1_LED_SERVICE_NUMBER, Polarity, USER_LED_SERVICE_NAME,
+    USER_LED_SERVICE_NUMBER,
 };
 use crate::ltp::{InboundBlock, LOCAL_ENGINE_ID, OutboundBlock};
 use crate::radio::{BAND_LABEL, DEFAULT_CHANNEL, MAX_TX_POWER_QDBM, PHY_RATE_LABEL};
@@ -81,6 +87,17 @@ async fn main(_spawner: Spawner) {
     getrandom04::fill(&mut entropy).expect("getrandom v0.4 failed");
     let _ = black_box(entropy);
 
+    let user_led_pin = Output::new(
+        peripherals.GPIO27,
+        Polarity::ActiveLow.off_level(),
+        OutputConfig::default(),
+    );
+    let d1_led_pin = Output::new(
+        peripherals.GPIO0,
+        Polarity::ActiveHigh.off_level(),
+        OutputConfig::default(),
+    );
+
     let mut radio = radio::init_esp_now(peripherals.WIFI);
     let local_nodes = [
         ipn_eid(LOCAL_NODE_NUMBER, 0),
@@ -90,11 +107,27 @@ async fn main(_spawner: Spawner) {
         ipn_eid(LOCAL_NODE_NUMBER, ECHO_SERVICE_NUMBER),
         dtn_eid(LOCAL_DTN_NODE_NAME, ECHO_SERVICE_NAME),
     ];
+    let user_led_eids = [
+        ipn_eid(LOCAL_NODE_NUMBER, USER_LED_SERVICE_NUMBER),
+        dtn_eid(LOCAL_DTN_NODE_NAME, USER_LED_SERVICE_NAME),
+    ];
+    let d1_led_eids = [
+        ipn_eid(LOCAL_NODE_NUMBER, D1_LED_SERVICE_NUMBER),
+        dtn_eid(LOCAL_DTN_NODE_NAME, D1_LED_SERVICE_NAME),
+    ];
+    let local_endpoints = [
+        echo_eids[0].clone(),
+        echo_eids[1].clone(),
+        user_led_eids[0].clone(),
+        user_led_eids[1].clone(),
+        d1_led_eids[0].clone(),
+        d1_led_eids[1].clone(),
+    ];
     let desktop_eid = ipn_eid(DESKTOP_NODE_NUMBER, 0);
     let spool = EmbassySpool::new(8, 32 * 1024);
 
     println!(
-        "picod3tn-esp32c5 Phase 3 up: band={} ch={} rate={} pwr={}.{:02}dBm engine_id={} nodes=[{}, {}] echo=[{}, {}]",
+        "picod3tn-esp32c5 Phase 4 up: band={} ch={} rate={} pwr={}.{:02}dBm engine_id={} nodes=[{}, {}] echo=[{}, {}] user-led=[{}, {}] d1-led=[{}, {}]",
         BAND_LABEL,
         DEFAULT_CHANNEL,
         PHY_RATE_LABEL,
@@ -105,6 +138,10 @@ async fn main(_spawner: Spawner) {
         local_nodes[1],
         echo_eids[0],
         echo_eids[1],
+        user_led_eids[0],
+        user_led_eids[1],
+        d1_led_eids[0],
+        d1_led_eids[1],
     );
 
     let ltp_fut = ltp::run_driver(
@@ -129,12 +166,29 @@ async fn main(_spawner: Spawner) {
         wdt_fut,
     );
 
-    let bpa_tasks = join4(
-        bpa::dispatcher(&spool, &local_nodes, &echo_eids),
+    let bpa_core = join3(
+        bpa::dispatcher(&spool, &local_nodes, &local_endpoints),
         bpa::static_router(&spool, desktop_eid),
         bpa::static_forwarder(&spool, LTP_CLA_ID, DESKTOP_ENGINE_ADDR),
-        bpa::echo_endpoint(&spool, &echo_eids),
     );
 
-    join(cla_and_wdt, bpa_tasks).await;
+    let app_endpoints = join3(
+        bpa::echo_endpoint(&spool, &echo_eids),
+        led::led_endpoint(
+            &spool,
+            &user_led_eids,
+            user_led_pin,
+            Polarity::ActiveLow,
+            "user-led",
+        ),
+        led::led_endpoint(
+            &spool,
+            &d1_led_eids,
+            d1_led_pin,
+            Polarity::ActiveHigh,
+            "d1-led",
+        ),
+    );
+
+    join3(cla_and_wdt, bpa_core, app_endpoints).await;
 }
