@@ -15,6 +15,7 @@ band-5g = []
 [dependencies]
 libpicod3tn = { path = "../../picod3tn/libpicod3tn", default-features = false }
 hardy-ltp = { path = "../../dtn-postmaster/dtnpm-cla-ltp-kiss/ltp", default-features = false }
+bytes = { version = "1", default-features = false }
 
 esp-hal = { version = "~1.2.3", features = ["esp32c5", "unstable"] }
 esp-bootloader-esp-idf = { version = "~0.6.0", features = ["esp32c5"] }

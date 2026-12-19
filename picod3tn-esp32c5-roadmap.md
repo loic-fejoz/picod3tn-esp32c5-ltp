@@ -35,14 +35,14 @@ Use the ESP32C5 identified by `/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_d
 
 ## Phase 2 — `no_std` LTP-over-ESP-NOW CLA Driver
 
-- [ ] Implement a lightweight Embassy driver around `hardy_ltp::engine::Engine` (a minimal `no_std` counterpart to `dtnpm-cla-ltp-kiss/src/driver.rs`):
-  - [ ] Configure `EngineConfig` with `max_segment_size <= 250` bytes (`MAX_ESPNOW_PDU_LEN`), bounded `max_block_size`, and 1–2 concurrent sessions.
-  - [ ] Drive the sans-I/O `Engine` in a `select3` loop using `embassy_time::Instant` (in µs):
-    - [ ] ESP-NOW RX → `engine.receive_segment(now_us, &frame)` → forward `Notice::RedPartReceived` (or green EOB) payload to the BPA
-    - [ ] Outbound bundle queue → `engine.transmit_block(...)`
-    - [ ] LTP timer deadline → `embassy_time::Timer::at(...)` → `engine.poll_timers(now_us)`
-  - [ ] Drain outbound LTP segments to `EspNowSender` with light pacing / awaiting `send_async` to avoid overrunning ESP-NOW TX buffers.
-- [ ] **Exit criterion:** Reliable multi-segment LTP red-part transfer (including retransmission on packet loss) between the ESP32-C5 and desktop `dtn-postmaster` over ESP-NOW.
+- [x] Implement a lightweight Embassy driver around `hardy_ltp::engine::Engine` (a minimal `no_std` counterpart to `dtnpm-cla-ltp-kiss/src/driver.rs`):
+  - [x] Configure `EngineConfig` with `max_segment_size <= 250` bytes (`MAX_ESPNOW_PDU_LEN`), bounded `max_block_size`, and 1–2 concurrent sessions.
+  - [x] Drive the sans-I/O `Engine` in a `select3` loop using `embassy_time::Instant` (in µs):
+    - [x] ESP-NOW RX → `engine.receive_segment(now_us, &frame)` → forward `Notice::RedPartReceived` (or green EOB) payload to the BPA
+    - [x] Outbound bundle queue → `engine.transmit_block(...)`
+    - [x] LTP timer deadline → `embassy_time::Timer::at(...)` → `engine.poll_timers(now_us)`
+  - [x] Drain outbound LTP segments to `EspNowSender` with light pacing / awaiting `send_async` to avoid overrunning ESP-NOW TX buffers.
+- [x] **Exit criterion:** Reliable multi-segment LTP red-part transfer (including retransmission on packet loss) between the ESP32-C5 and desktop `dtn-postmaster` over ESP-NOW.
 
 ## Phase 3 — `no_std` Spool & Minimal Edge BPA
 
