@@ -52,9 +52,10 @@ pub struct OutboundBlock {
 }
 
 /// Build a bounded `EngineConfig` tuned for ESP32-C5 + ESP-NOW.
-pub fn default_engine_config(local_engine_id: u64) -> EngineConfig {
+pub fn default_engine_config(local_engine_id: u64, initial_session_number: u64) -> EngineConfig {
     EngineConfig {
         engine_id: EngineId(local_engine_id),
+        initial_session_number: initial_session_number.max(1),
         max_segment_payload_len: MAX_LTP_SEGMENT_PAYLOAD_LEN,
         max_block_size: MAX_LTP_BLOCK_SIZE,
         max_recv_sessions: MAX_RECV_SESSIONS,
@@ -216,7 +217,11 @@ pub async fn run_driver<const N_IN: usize, const N_OUT: usize>(
     health: &HealthState,
 ) -> ! {
     let mut engine = Engine::new(config);
-    println!("LTP driver started (engine_id={})", engine.engine_id().0);
+    println!(
+        "LTP driver started (engine_id={}, initial_session={})",
+        engine.engine_id().0,
+        engine.config().initial_session_number
+    );
 
     loop {
         let timer_fut = async {

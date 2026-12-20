@@ -27,6 +27,7 @@ use embassy_time::{Duration, Timer};
 use esp_hal::clock::CpuClock;
 use esp_hal::gpio::{Input, InputConfig, Output, OutputConfig, Pull};
 use esp_hal::peripherals::TIMG0;
+use esp_hal::rng::Rng;
 use esp_hal::timer::timg::{MwdtStage, TimerGroup, Wdt};
 use esp_println::println;
 
@@ -117,6 +118,8 @@ async fn main(_spawner: Spawner) {
     );
 
     let mut radio = radio::init_esp_now(peripherals.WIFI);
+    // Sample hardware TRNG after Wi-Fi/RF init so the RNG has real analog entropy.
+    let initial_session = u64::from(Rng::new().random()).max(1);
     let local_nodes = [
         ipn_eid(LOCAL_NODE_NUMBER, 0),
         dtn_eid(LOCAL_DTN_NODE_NAME, ""),
@@ -164,7 +167,7 @@ async fn main(_spawner: Spawner) {
     );
 
     let ltp_fut = ltp::run_driver(
-        ltp::default_engine_config(LOCAL_ENGINE_ID),
+        ltp::default_engine_config(LOCAL_ENGINE_ID, initial_session),
         &mut radio.sender,
         &mut radio.receiver,
         &INBOUND_BLOCKS,
