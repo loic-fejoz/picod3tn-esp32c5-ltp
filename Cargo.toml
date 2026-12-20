@@ -13,8 +13,8 @@ band-2g = []
 band-5g = []
 
 [dependencies]
-libpicod3tn = { path = "../../picod3tn/libpicod3tn", default-features = false }
-hardy-ltp = { path = "../../dtn-postmaster/dtnpm-cla-ltp-kiss/ltp", default-features = false }
+libpicod3tn = { path = "../picod3tn/libpicod3tn", default-features = false }
+hardy-ltp = { path = "../dtn-postmaster/dtnpm-cla-ltp-kiss/ltp", default-features = false }
 bytes = { version = "1", default-features = false }
 critical-section = "1.2"
 
