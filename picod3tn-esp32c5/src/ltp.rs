@@ -13,6 +13,7 @@ use esp_radio::esp_now::{BROADCAST_ADDRESS, EspNowReceiver, EspNowSender, Receiv
 use hardy_ltp::engine::{Engine, EngineConfig, Notice};
 use hardy_ltp::types::EngineId;
 
+use crate::health::HealthState;
 use crate::radio::MAX_ESPNOW_PDU_LEN;
 
 /// BPv7 client service ID used by `dtnpm-cla-ltp-kiss`.
@@ -70,9 +71,10 @@ pub fn default_engine_config(local_engine_id: u64) -> EngineConfig {
     }
 }
 
-fn handle_rx_frame(engine: &mut Engine, rx_data: &ReceivedData) {
+fn handle_rx_frame(engine: &mut Engine, rx_data: &ReceivedData, health: &HealthState) {
     let data = rx_data.data();
     if !data.is_empty() && data.len() <= MAX_ESPNOW_PDU_LEN {
+        health.record_rx(rx_data.info.rx_control.rssi as i8);
         let now_us = Instant::now().as_micros();
         if let Err(err) = engine.handle_incoming_segment(EngineId(0), data, now_us) {
             println!("LTP RX segment parse error (len={}): {err}", data.len());
@@ -167,10 +169,11 @@ async fn pace_with_rx<const N_IN: usize>(
     engine: &mut Engine,
     receiver: &mut EspNowReceiver,
     inbound: &Channel<CriticalSectionRawMutex, InboundBlock, N_IN>,
+    health: &HealthState,
 ) {
     let deadline = Instant::now() + TX_SEGMENT_PACING;
     while let Either::First(rx_data) = select(receiver.receive_async(), Timer::at(deadline)).await {
-        handle_rx_frame(engine, &rx_data);
+        handle_rx_frame(engine, &rx_data, health);
         drain_notices(engine, inbound);
     }
 }
@@ -180,6 +183,7 @@ async fn drain_outputs<const N_IN: usize>(
     sender: &mut EspNowSender,
     receiver: &mut EspNowReceiver,
     inbound: &Channel<CriticalSectionRawMutex, InboundBlock, N_IN>,
+    health: &HealthState,
 ) {
     let mut first = true;
     while let Some((_peer, seg)) = engine.poll_output() {
@@ -192,11 +196,12 @@ async fn drain_outputs<const N_IN: usize>(
             continue;
         }
         if !first {
-            pace_with_rx(engine, receiver, inbound).await;
+            pace_with_rx(engine, receiver, inbound, health).await;
         }
         first = false;
-        if let Err(err) = sender.send_async(&BROADCAST_ADDRESS, &seg).await {
-            println!("LTP ESP-NOW TX error: {err:?}");
+        match sender.send_async(&BROADCAST_ADDRESS, &seg).await {
+            Ok(()) => health.record_tx(),
+            Err(err) => println!("LTP ESP-NOW TX error: {err:?}"),
         }
     }
 }
@@ -208,6 +213,7 @@ pub async fn run_driver<const N_IN: usize, const N_OUT: usize>(
     receiver: &mut EspNowReceiver,
     inbound: &Channel<CriticalSectionRawMutex, InboundBlock, N_IN>,
     outbound: &Channel<CriticalSectionRawMutex, OutboundBlock, N_OUT>,
+    health: &HealthState,
 ) -> ! {
     let mut engine = Engine::new(config);
     println!("LTP driver started (engine_id={})", engine.engine_id().0);
@@ -231,7 +237,7 @@ pub async fn run_driver<const N_IN: usize, const N_OUT: usize>(
 
         match select3(receiver.receive_async(), outbound_fut, timer_fut).await {
             Either3::First(rx_data) => {
-                handle_rx_frame(&mut engine, &rx_data);
+                handle_rx_frame(&mut engine, &rx_data, health);
             }
             Either3::Second(block) => {
                 if block.data.is_empty() {
@@ -257,6 +263,7 @@ pub async fn run_driver<const N_IN: usize, const N_OUT: usize>(
         }
 
         drain_notices(&mut engine, inbound);
-        drain_outputs(&mut engine, sender, receiver, inbound).await;
+        drain_outputs(&mut engine, sender, receiver, inbound, health).await;
+        health.set_ltp_sessions(engine.active_send_sessions(), engine.active_recv_sessions());
     }
 }

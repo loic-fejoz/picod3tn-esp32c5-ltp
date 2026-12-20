@@ -7,21 +7,25 @@
 extern crate alloc;
 
 mod bpa;
+mod button;
+mod health;
 mod led;
 mod ltp;
 mod radio;
 mod rng;
+mod senml;
 mod spool;
 
 use core::hint::black_box;
 
 use embassy_executor::Spawner;
-use embassy_futures::join::{join3, join4};
+use embassy_futures::join::{join3, join4, join5};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
+use embassy_sync::mutex::Mutex;
 use embassy_time::{Duration, Timer};
 use esp_hal::clock::CpuClock;
-use esp_hal::gpio::{Output, OutputConfig};
+use esp_hal::gpio::{Input, InputConfig, Output, OutputConfig, Pull};
 use esp_hal::peripherals::TIMG0;
 use esp_hal::timer::timg::{MwdtStage, TimerGroup, Wdt};
 use esp_println::println;
@@ -30,12 +34,19 @@ use crate::bpa::{
     DESKTOP_ENGINE_ADDR, DESKTOP_ENGINE_ID, DESKTOP_NODE_NUMBER, ECHO_SERVICE_NAME,
     ECHO_SERVICE_NUMBER, LOCAL_DTN_NODE_NAME, LOCAL_NODE_NUMBER, LTP_CLA_ID, dtn_eid, ipn_eid,
 };
+use crate::button::{
+    BUTTON_B_SERVICE_NAME, BatteryMonitor, CHAT_DEST_NODE_NAME, CHAT_DEST_SERVICE_NAME,
+};
+use crate::health::HealthState;
 use crate::led::{
     D1_LED_SERVICE_NAME, D1_LED_SERVICE_NUMBER, Polarity, USER_LED_SERVICE_NAME,
     USER_LED_SERVICE_NUMBER,
 };
 use crate::ltp::{InboundBlock, LOCAL_ENGINE_ID, OutboundBlock};
 use crate::radio::{BAND_LABEL, DEFAULT_CHANNEL, MAX_TX_POWER_QDBM, PHY_RATE_LABEL};
+use crate::senml::{
+    SENML_DEST_NODE_NAME, SENML_DEST_SERVICE_NAME, SENML_MAX_STORED_BUNDLES, SENML_SRC_SERVICE_NAME,
+};
 use crate::spool::EmbassySpool;
 
 esp_bootloader_esp_idf::esp_app_desc!();
@@ -97,6 +108,13 @@ async fn main(_spawner: Spawner) {
         Polarity::ActiveHigh.off_level(),
         OutputConfig::default(),
     );
+    let button_b = Input::new(
+        peripherals.GPIO28,
+        InputConfig::default().with_pull(Pull::Up),
+    );
+    let battery: Mutex<CriticalSectionRawMutex, BatteryMonitor<'_>> = Mutex::new(
+        BatteryMonitor::new(peripherals.ADC1, peripherals.GPIO6, peripherals.GPIO26),
+    );
 
     let mut radio = radio::init_esp_now(peripherals.WIFI);
     let local_nodes = [
@@ -123,11 +141,16 @@ async fn main(_spawner: Spawner) {
         d1_led_eids[0].clone(),
         d1_led_eids[1].clone(),
     ];
+    let button_src = dtn_eid(LOCAL_DTN_NODE_NAME, BUTTON_B_SERVICE_NAME);
+    let chat_dest = dtn_eid(CHAT_DEST_NODE_NAME, CHAT_DEST_SERVICE_NAME);
+    let senml_src = dtn_eid(LOCAL_DTN_NODE_NAME, SENML_SRC_SERVICE_NAME);
+    let senml_dest = dtn_eid(SENML_DEST_NODE_NAME, SENML_DEST_SERVICE_NAME);
     let desktop_eid = ipn_eid(DESKTOP_NODE_NUMBER, 0);
-    let spool = EmbassySpool::new(8, 32 * 1024);
+    let spool = EmbassySpool::new_with_reserved(8, SENML_MAX_STORED_BUNDLES, 32 * 1024);
+    let health = HealthState::new();
 
     println!(
-        "picod3tn-esp32c5 Phase 4 up: band={} ch={} rate={} pwr={}.{:02}dBm engine_id={} nodes=[{}, {}] echo=[{}, {}] user-led=[{}, {}] d1-led=[{}, {}]",
+        "picod3tn-esp32c5 Phase 4 up: band={} ch={} rate={} pwr={}.{:02}dBm engine_id={} nodes=[{}, {}] senml={}->{}",
         BAND_LABEL,
         DEFAULT_CHANNEL,
         PHY_RATE_LABEL,
@@ -136,12 +159,8 @@ async fn main(_spawner: Spawner) {
         LOCAL_ENGINE_ID,
         local_nodes[0],
         local_nodes[1],
-        echo_eids[0],
-        echo_eids[1],
-        user_led_eids[0],
-        user_led_eids[1],
-        d1_led_eids[0],
-        d1_led_eids[1],
+        senml_src,
+        senml_dest,
     );
 
     let ltp_fut = ltp::run_driver(
@@ -150,6 +169,7 @@ async fn main(_spawner: Spawner) {
         &mut radio.receiver,
         &INBOUND_BLOCKS,
         &OUTBOUND_BLOCKS,
+        &health,
     );
 
     let wdt_fut = async {
@@ -172,7 +192,7 @@ async fn main(_spawner: Spawner) {
         bpa::static_forwarder(&spool, LTP_CLA_ID, DESKTOP_ENGINE_ADDR),
     );
 
-    let app_endpoints = join3(
+    let app_endpoints = join5(
         bpa::echo_endpoint(&spool, &echo_eids),
         led::led_endpoint(
             &spool,
@@ -180,6 +200,7 @@ async fn main(_spawner: Spawner) {
             user_led_pin,
             Polarity::ActiveLow,
             "user-led",
+            health.user_led_slot(),
         ),
         led::led_endpoint(
             &spool,
@@ -187,7 +208,10 @@ async fn main(_spawner: Spawner) {
             d1_led_pin,
             Polarity::ActiveHigh,
             "d1-led",
+            health.d1_led_slot(),
         ),
+        button::button_b_task(&spool, &health, button_b, &battery, button_src, chat_dest),
+        senml::senml_task(&spool, &health, &battery, senml_src, senml_dest),
     );
 
     join3(cla_and_wdt, bpa_core, app_endpoints).await;

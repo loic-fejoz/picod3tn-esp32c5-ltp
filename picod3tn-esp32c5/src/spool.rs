@@ -75,6 +75,7 @@ impl DtnClock for UnknownClock {
 struct Record {
     refcount: usize,
     size_bytes: usize,
+    is_reserved: bool,
     bundle: Arc<FullBundle>,
 }
 
@@ -97,6 +98,7 @@ struct Action {
 struct SpoolInner {
     next_id: InternalId,
     used_bytes: usize,
+    general_bundles: usize,
     bundles: BTreeMap<InternalId, Record>,
     queue: Vec<Action>,
 }
@@ -106,6 +108,7 @@ impl SpoolInner {
         Self {
             next_id: 1,
             used_bytes: 0,
+            general_bundles: 0,
             bundles: BTreeMap::new(),
             queue: Vec::new(),
         }
@@ -122,10 +125,25 @@ impl SpoolInner {
     }
 }
 
+/// Snapshot of current spool occupancy.
+#[derive(Debug, Clone, Copy)]
+pub struct SpoolStats {
+    pub bundles: usize,
+    pub max_bundles: usize,
+    pub used_bytes: usize,
+    pub max_bytes: usize,
+}
+
+/// Minimum byte budget reserved per dedicated telemetry slot so regular traffic
+/// cannot starve reserved SenML slots of memory.
+const RESERVED_BYTES_PER_SLOT: usize = 256;
+
 /// Bounded `no_std` in-memory bundle spool backed by `critical_section` and Embassy `Watch`.
 pub struct EmbassySpool {
-    max_bundles: usize,
+    max_general_bundles: usize,
+    reserved_bundles: usize,
     max_bytes: usize,
+    reserved_bytes: usize,
     inner: Mutex<RefCell<SpoolInner>>,
     seq: Mutex<Cell<u64>>,
     wake_gen: AtomicU32,
@@ -134,10 +152,26 @@ pub struct EmbassySpool {
 
 impl EmbassySpool {
     /// Create a new bounded spool with strict bundle count and byte limits.
+    #[allow(dead_code)]
     pub fn new(max_bundles: usize, max_bytes: usize) -> Self {
+        Self::new_with_reserved(max_bundles, 0, max_bytes)
+    }
+
+    /// Create a bounded spool with `reserved_bundles` dedicated slots that regular
+    /// `put()` traffic cannot consume.
+    pub fn new_with_reserved(
+        max_general_bundles: usize,
+        reserved_bundles: usize,
+        max_bytes: usize,
+    ) -> Self {
+        let reserved_bytes = reserved_bundles
+            .saturating_mul(RESERVED_BYTES_PER_SLOT)
+            .min(max_bytes / 2);
         Self {
-            max_bundles,
+            max_general_bundles,
+            reserved_bundles,
             max_bytes,
+            reserved_bytes,
             inner: Mutex::new(RefCell::new(SpoolInner::new())),
             seq: Mutex::new(Cell::new(0)),
             wake_gen: AtomicU32::new(0),
@@ -164,6 +198,19 @@ impl EmbassySpool {
         (DtnTime::MIN, ts.sequence_number())
     }
 
+    /// Return current spool occupancy and configured bounds.
+    pub fn stats(&self) -> SpoolStats {
+        critical_section::with(|cs| {
+            let inner = self.inner.borrow_ref(cs);
+            SpoolStats {
+                bundles: inner.bundles.len(),
+                max_bundles: self.max_general_bundles + self.reserved_bundles,
+                used_bytes: inner.used_bytes,
+                max_bytes: self.max_bytes,
+            }
+        })
+    }
+
     fn notify(&self) {
         let next = self.wake_gen.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
         self.waker.sender().send(next);
@@ -173,7 +220,8 @@ impl EmbassySpool {
     #[allow(clippy::result_large_err)]
     pub async fn put(&self, bundle: FullBundle) -> Result<(), PutError> {
         let size = bundle.serialized().len();
-        if size > self.max_bytes || self.max_bundles == 0 {
+        let max_general_bytes = self.max_bytes.saturating_sub(self.reserved_bytes);
+        if size > max_general_bytes || self.max_general_bundles == 0 {
             return Err(PutError::TooLarge(bundle));
         }
 
@@ -183,16 +231,25 @@ impl EmbassySpool {
         loop {
             let inserted = critical_section::with(|cs| {
                 let mut inner = self.inner.borrow_ref_mut(cs);
-                if inner.bundles.len() < self.max_bundles
+                let general_bytes = inner
+                    .bundles
+                    .values()
+                    .filter(|r| !r.is_reserved)
+                    .map(|r| r.size_bytes)
+                    .sum::<usize>();
+                if inner.general_bundles < self.max_general_bundles
+                    && general_bytes.saturating_add(size) <= max_general_bytes
                     && inner.used_bytes.saturating_add(size) <= self.max_bytes
                 {
                     let id = inner.alloc_id();
                     inner.used_bytes = inner.used_bytes.saturating_add(size);
+                    inner.general_bundles += 1;
                     inner.bundles.insert(
                         id,
                         Record {
                             refcount: 1,
                             size_bytes: size,
+                            is_reserved: false,
                             bundle: bundle.clone(),
                         },
                     );
@@ -214,6 +271,92 @@ impl EmbassySpool {
 
             let _ = rx.changed().await;
         }
+    }
+
+    /// Non-blocking insert for periodic telemetry: keeps at most `max_for_source`
+    /// bundles from `source_eid`, evicting the oldest queued bundle from that source
+    /// when backlogged. Never blocks or evicts bundles from other sources.
+    #[allow(clippy::result_large_err)]
+    pub fn put_replacing_oldest(
+        &self,
+        bundle: FullBundle,
+        source_eid: &Eid,
+        max_for_source: usize,
+    ) -> Result<(), PutError> {
+        let size = bundle.serialized().len();
+        let cap = max_for_source.min(self.reserved_bundles);
+        if size > self.max_bytes || cap == 0 {
+            return Err(PutError::TooLarge(bundle));
+        }
+
+        let bundle = Arc::new(bundle);
+        let inserted = critical_section::with(|cs| {
+            let mut inner = self.inner.borrow_ref_mut(cs);
+
+            loop {
+                let matching_count = inner
+                    .bundles
+                    .values()
+                    .filter(|r| eid_matches(&r.bundle.metadata().id.source, source_eid))
+                    .count();
+                let need_evict =
+                    matching_count >= cap || inner.used_bytes.saturating_add(size) > self.max_bytes;
+
+                if !need_evict {
+                    break;
+                }
+
+                // Evict the oldest (lowest InternalId) bundle from `source_eid`
+                // only when all of its references are queued (none extracted/in-flight).
+                let evict_id = inner
+                    .bundles
+                    .iter()
+                    .find(|(id, rec)| {
+                        eid_matches(&rec.bundle.metadata().id.source, source_eid)
+                            && rec.refcount > 0
+                            && rec.refcount
+                                == inner.queue.iter().filter(|a| a.bundle == **id).count()
+                    })
+                    .map(|(id, _)| *id);
+
+                let Some(evict_id) = evict_id else {
+                    return false;
+                };
+
+                inner.queue.retain(|a| a.bundle != evict_id);
+                if let Some(removed) = inner.bundles.remove(&evict_id) {
+                    inner.used_bytes = inner.used_bytes.saturating_sub(removed.size_bytes);
+                    if !removed.is_reserved {
+                        inner.general_bundles = inner.general_bundles.saturating_sub(1);
+                    }
+                }
+            }
+
+            let id = inner.alloc_id();
+            inner.used_bytes = inner.used_bytes.saturating_add(size);
+            inner.bundles.insert(
+                id,
+                Record {
+                    refcount: 1,
+                    size_bytes: size,
+                    is_reserved: true,
+                    bundle: bundle.clone(),
+                },
+            );
+            inner.queue.push(Action {
+                dest: Destination::Dispatch,
+                deferred_until: None,
+                bundle: id,
+            });
+            true
+        });
+
+        if inserted {
+            self.notify();
+        } else {
+            esp_println::println!("Spool: telemetry slot busy in-flight, dropping sample");
+        }
+        Ok(())
     }
 
     /// Return a bundle ready for dispatching.
@@ -371,9 +514,13 @@ impl<'x> ExtractedAction<'x> {
                     }
                 }
             };
-            if let Some(sz) = remove_size {
-                inner.bundles.remove(&id);
+            if let Some(sz) = remove_size
+                && let Some(removed) = inner.bundles.remove(&id)
+            {
                 inner.used_bytes = inner.used_bytes.saturating_sub(sz);
+                if !removed.is_reserved {
+                    inner.general_bundles = inner.general_bundles.saturating_sub(1);
+                }
             }
             result
         });

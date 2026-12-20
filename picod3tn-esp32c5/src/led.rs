@@ -1,7 +1,11 @@
 //! Reusable Phase 4 LED actuator endpoint (`ipn:` + `dtn://`) with blink timer and ACK replies.
 
 use alloc::string::String;
+use core::cell::Cell;
+use core::fmt;
 use core::future::pending;
+
+use critical_section::Mutex;
 
 use embassy_futures::select::{Either, select};
 use embassy_time::{Duration, Instant, Timer};
@@ -47,11 +51,22 @@ impl Polarity {
     }
 }
 
+/// Operating mode of an LED endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LedMode {
+pub enum LedMode {
     Off,
     On,
     Blink { period_ms: u32 },
+}
+
+impl fmt::Display for LedMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Off => f.write_str("off"),
+            Self::On => f.write_str("on"),
+            Self::Blink { period_ms } => write!(f, "blink {period_ms}ms"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,11 +147,13 @@ pub async fn led_endpoint<'d>(
     mut pin: Output<'d>,
     polarity: Polarity,
     name: &'static str,
+    mode_slot: &Mutex<Cell<LedMode>>,
 ) -> ! {
     let mut mode = LedMode::Off;
     let mut lit = false;
     let mut next_toggle = Instant::now();
     apply_level(&mut pin, lit, polarity);
+    critical_section::with(|cs| mode_slot.borrow(cs).set(mode));
 
     loop {
         let blink_fut = async {
@@ -161,6 +178,7 @@ pub async fn led_endpoint<'d>(
                             Ok(text) => match parse_command(text) {
                                 Ok(LedCommand::Set(new_mode)) => {
                                     mode = new_mode;
+                                    critical_section::with(|cs| mode_slot.borrow(cs).set(mode));
                                     match mode {
                                         LedMode::Off => {
                                             lit = false;

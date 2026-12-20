@@ -60,7 +60,7 @@ Use the ESP32C5 identified by `/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_d
 
 - [ ] Run local DTN services as native Embassy tasks directly on the `Spool` (no AAPv2 overhead):
   - [ ] **I²C sensor task** (`esp_hal::i2c::master::I2c` + `embedded-hal-async` driver): periodically read sensor data, build a BPv7 bundle via `hardy_bpv7::builder::Builder` (compact CBOR payload), and submit to `spool.put(...)` addressed to the desktop collector EID.
-  - [ ] **Switch / button task** (`esp_hal::gpio::Input` + async edge wait + debounce): trigger an on-demand event/telemetry bundle.
+  - [x] **Switch / button task** (`esp_hal::gpio::Input` + async edge wait + debounce): trigger an on-demand event/telemetry bundle.
   - [x] **LED actuator task** (`esp_hal::gpio::Output`): await `spool.deliver(...)` on a dedicated local service number (e.g., `ipn:<esp-node>.11`), toggle/blink LED per bundle payload, and optionally send an acknowledgment bundle back.
 
 ## Phase 5 — Hardening (Later)
