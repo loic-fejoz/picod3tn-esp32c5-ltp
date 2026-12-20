@@ -119,7 +119,9 @@ async fn main(_spawner: Spawner) {
 
     let mut radio = radio::init_esp_now(peripherals.WIFI);
     // Sample hardware TRNG after Wi-Fi/RF init so the RNG has real analog entropy.
-    let initial_session = u64::from(Rng::new().random()).max(1);
+    let rng = Rng::new();
+    let initial_session = u64::from(rng.random()).max(1);
+    let initial_bundle_seq = u64::from(rng.random());
     let local_nodes = [
         ipn_eid(LOCAL_NODE_NUMBER, 0),
         dtn_eid(LOCAL_DTN_NODE_NAME, ""),
@@ -149,17 +151,19 @@ async fn main(_spawner: Spawner) {
     let senml_src = dtn_eid(LOCAL_DTN_NODE_NAME, SENML_SRC_SERVICE_NAME);
     let senml_dest = dtn_eid(SENML_DEST_NODE_NAME, SENML_DEST_SERVICE_NAME);
     let desktop_eid = ipn_eid(DESKTOP_NODE_NUMBER, 0);
-    let spool = EmbassySpool::new_with_reserved(8, SENML_MAX_STORED_BUNDLES, 32 * 1024);
+    let spool =
+        EmbassySpool::new_with_reserved(8, SENML_MAX_STORED_BUNDLES, 32 * 1024, initial_bundle_seq);
     let health = HealthState::new();
 
     println!(
-        "picod3tn-esp32c5 Phase 4 up: band={} ch={} rate={} pwr={}.{:02}dBm engine_id={} nodes=[{}, {}] senml={}->{}",
+        "picod3tn-esp32c5 Phase 4 up: band={} ch={} rate={} pwr={}.{:02}dBm engine_id={} initial_seq={} nodes=[{}, {}] senml={}->{}",
         BAND_LABEL,
         DEFAULT_CHANNEL,
         PHY_RATE_LABEL,
         MAX_TX_POWER_QDBM / 4,
         (MAX_TX_POWER_QDBM % 4) * 25,
         LOCAL_ENGINE_ID,
+        initial_bundle_seq,
         local_nodes[0],
         local_nodes[1],
         senml_src,

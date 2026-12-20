@@ -154,15 +154,19 @@ impl EmbassySpool {
     /// Create a new bounded spool with strict bundle count and byte limits.
     #[allow(dead_code)]
     pub fn new(max_bundles: usize, max_bytes: usize) -> Self {
-        Self::new_with_reserved(max_bundles, 0, max_bytes)
+        Self::new_with_reserved(max_bundles, 0, max_bytes, 0)
     }
 
     /// Create a bounded spool with `reserved_bundles` dedicated slots that regular
     /// `put()` traffic cannot consume.
+    ///
+    /// `initial_seq` seeds the monotonic RFC 9171 §4.2.7 `CreationTimestamp` sequence
+    /// counter when `creation_time == 0` to prevent `BundleId` collisions across reboots.
     pub fn new_with_reserved(
         max_general_bundles: usize,
         reserved_bundles: usize,
         max_bytes: usize,
+        initial_seq: u64,
     ) -> Self {
         let reserved_bytes = reserved_bundles
             .saturating_mul(RESERVED_BYTES_PER_SLOT)
@@ -173,7 +177,7 @@ impl EmbassySpool {
             max_bytes,
             reserved_bytes,
             inner: Mutex::new(RefCell::new(SpoolInner::new())),
-            seq: Mutex::new(Cell::new(0)),
+            seq: Mutex::new(Cell::new(initial_seq)),
             wake_gen: AtomicU32::new(0),
             waker: Watch::new(),
         }
